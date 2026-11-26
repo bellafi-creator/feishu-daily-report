@@ -1,0 +1,75 @@
+name: GMVMAX Daily Report
+
+on:
+  schedule:
+    # ⚠️ 仅作「终极兜底」：北京时间 23:20（UTC 15:20）跑一次。
+    # 主力触发是 cron-job.org（北京时间 16:10~22:30 轮询，走 workflow_dispatch）。
+    # 这里故意放在所有轮询之后：下午正常发过 → 本轮检测到 state.json 已标记 → 跳过；
+    # 只有 cron-job.org 全挂（如 PAT 过期）时才由它补发。
+    # ❌ 不要再加白天时段的 schedule：GitHub Actions 的 schedule 会延迟数小时执行
+    # （2026-10-13 实测：UTC 14:30 的任务延迟到 UTC 17:51 = 北京凌晨 01:51 才跑，
+    #  结果凌晨把日报发了，下午轮询被防重发拦住 → 白姐白天收不到日报）。
+    - cron: '20 15 * * *'
+  workflow_dispatch:
+    inputs:
+      target_date:
+        description: 'Target date (format: 2026/8/6). Leave empty for yesterday.'
+        required: false
+        default: ''
+      force:
+        description: 'Force resend (ignore state.json)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write  # 允许 workflow 提交 state.json
+
+# 防止并发：同一时刻只允许一个实例运行（避免重复发送）
+concurrency:
+  group: gmvmax-daily-report
+  cancel-in-progress: true
+
+jobs:
+  send-report:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Run daily report
+        env:
+          FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
+          FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
+          FEISHU_WIKI_TOKEN: ${{ secrets.FEISHU_WIKI_TOKEN }}
+          FEISHU_SHEET_ID: ${{ secrets.FEISHU_SHEET_ID }}
+          WEBHOOK_URL: ${{ secrets.WEBHOOK_URL }}
+        run: |
+          ARGS=""
+          if [ -n "${{ github.event.inputs.target_date }}" ]; then
+            ARGS="--target-date ${{ github.event.inputs.target_date }}"
+          fi
+          if [ "${{ github.event.inputs.force }}" = "true" ]; then
+            ARGS="$ARGS --force"
+          fi
+          python daily_report_cloud.py $ARGS
+
+      - name: Commit state.json (防重发标记)
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          if [ ! -f state.json ]; then
+            echo "state.json 不存在（未发送），跳过提交"
+            exit 0
+          fi
+          git add state.json
+          if git diff --staged --quiet; then
+            echo "state.json 无变化，跳过提交"
+          else
+            git commit -m "chore: update last sent state [skip ci]"
+            git push
+            echo "已提交 state.json"
+          fi

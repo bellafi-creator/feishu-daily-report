@@ -1,0 +1,82 @@
+name: GMVMAX Weekly Report
+
+on:
+  schedule:
+    # 兜底调度（主力是 cron-job.org 周一任务，这里作为双保险）
+    # 周一 UTC 8:20~11:50 每 30 分钟 = 北京 16:20~19:50
+    - cron: '20,50 8-11 * * 1'
+    # 周一 UTC 12:00 = 北京 20:00（截止轮）
+    - cron: '0 12 * * 1'
+  workflow_dispatch:
+    inputs:
+      target_week:
+        description: 'Week start Monday (format: 2026/8/10). Leave empty for last complete week.'
+        required: false
+        default: ''
+      force:
+        description: 'Force resend (ignore weekly_state.json)'
+        type: boolean
+        default: false
+      dry_run:
+        description: 'Dry run (print report, no send, no state update)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write  # 允许 workflow 提交 weekly_state.json
+
+# 防止并发：周报独立于日报，互不干扰
+concurrency:
+  group: gmvmax-weekly-report
+  cancel-in-progress: true
+
+jobs:
+  send-weekly-report:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Run weekly report
+        env:
+          FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
+          FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
+          FEISHU_WIKI_TOKEN: ${{ secrets.FEISHU_WIKI_TOKEN }}
+          FEISHU_SHEET_ID: ${{ secrets.FEISHU_SHEET_ID }}
+          WEBHOOK_URL: ${{ secrets.WEBHOOK_URL }}
+          # 验证期可配：给该 open_id 发个人消息（需应用 im 权限）；不配则发群 webhook
+          FEISHU_TO_OPEN_ID: ${{ secrets.FEISHU_TO_OPEN_ID }}
+        run: |
+          ARGS=""
+          if [ -n "${{ github.event.inputs.target_week }}" ]; then
+            # 注意：不能加单引号（bash 展开后引号会变成参数的一部分）
+            ARGS="--target-week ${{ github.event.inputs.target_week }}"
+          fi
+          if [ "${{ github.event.inputs.force }}" = "true" ]; then
+            ARGS="$ARGS --force"
+          fi
+          if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
+            ARGS="$ARGS --dry-run"
+          fi
+          python weekly_report_cloud.py $ARGS
+
+      - name: Commit weekly_state.json (防重发标记)
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          if [ ! -f weekly_state.json ]; then
+            echo "weekly_state.json 不存在（未发送），跳过提交"
+            exit 0
+          fi
+          git add weekly_state.json
+          if git diff --staged --quiet; then
+            echo "weekly_state.json 无变化，跳过提交"
+          else
+            git commit -m "chore: update weekly state [skip ci]"
+            git push
+            echo "已提交 weekly_state.json"
+          fi

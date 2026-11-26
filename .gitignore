@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+.env
+*.json
+# state.json / weekly_state.json 是防重发标记文件，需要提交到仓库
+!state.json
+!weekly_state.json

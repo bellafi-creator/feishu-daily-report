@@ -1,0 +1,1 @@
+# No third-party dependencies — script uses Python standard library only
