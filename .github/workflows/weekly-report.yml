@@ -1,12 +1,11 @@
 name: GMVMAX Weekly Report
 
 on:
-  schedule:
-    # 兜底调度（主力是 cron-job.org 周一任务，这里作为双保险）
-    # 周一 UTC 8:20~11:50 每 30 分钟 = 北京 16:20~19:50
-    - cron: '20,50 8-11 * * 1'
-    # 周一 UTC 12:00 = 北京 20:00（截止轮）
-    - cron: '0 12 * * 1'
+  # ⚠️ 已移除 GitHub Actions schedule（2026-12-01）：
+  # 实测 GitHub schedule 会延迟数小时执行，可能把周一的调度拖到周二凌晨触发，
+  # 造成非周一下午误发周报。周报唯一自动触发源改为 cron-job.org 的周一任务
+  # （8948470 周一 16:20~19:50 每 30 分钟 + 8948479 周一 20:00 截止轮）。
+  # 脚本 weekly_report_cloud.py 内另有「北京时间周一 16:00~21:00」硬守卫兜底。
   workflow_dispatch:
     inputs:
       target_week:
