@@ -14,9 +14,16 @@ GMVMAX 周度投放报告 — 云端版（飞书 Open API + Webhook）
 用法：
   python weekly_report_cloud.py                          # 默认：最近一个完整周（上周一~上周日）
   python weekly_report_cloud.py --target-week 2026/8/3   # 指定上周一，区间=[8/3, 8/9]
-  python weekly_report_cloud.py --force                  # 强制重发（忽略 weekly_state.json）
+  python weekly_report_cloud.py --force                  # 强制重发（忽略 weekly_state.json，仍受发送窗口限制）
+  python weekly_report_cloud.py --bypass-window          # 绕过发送窗口（仅供人工补发，正常情况不要用）
   python weekly_report_cloud.py --no-check               # 跳过「底表无数据」检查
   python weekly_report_cloud.py --dry-run                # 只打印报告，不发送、不写状态
+
+发送窗口（2026-12-01 新增硬保护）：
+  周报只允许在【北京时间周一 16:00~21:00】真正发给群。其余时间（含周二凌晨、
+  GitHub Actions 延迟触发、任何人工/游离调用）一律拒绝发送，仅打印跳过原因。
+  目的：杜绝非周一下午误发周报（2026-12-01 05:29 曾误发一次）。
+  唯一例外是显式 --bypass-window，用于确需人工补发的场景。
 """
 import json
 import os
@@ -78,6 +85,14 @@ CAT_ALIASES = {
 
 def now_beijing():
     return datetime.datetime.now(datetime.timezone.utc) + BJ_OFFSET
+
+
+def in_send_window(now):
+    """发送窗口：北京时间周一 16:00~21:00。
+    周报只允许此时段发群；其余时间（含周二凌晨、GitHub 延迟触发、人工误调）一律拒绝。
+    now 为带时区 aware 的 datetime。
+    """
+    return now.weekday() == 0 and 16 <= now.hour < 21
 
 
 def read_state():
@@ -397,6 +412,7 @@ def main():
     force = False
     no_check = False
     dry_run = False
+    bypass_window = False
     args = sys.argv[1:]
     i = 0
     while i < len(args):
@@ -406,6 +422,9 @@ def main():
         elif args[i] == "--force":
             force = True
             i += 1
+        elif args[i] == "--bypass-window":
+            bypass_window = True
+            i += 1
         elif args[i] == "--no-check":
             no_check = True
             i += 1
@@ -414,6 +433,17 @@ def main():
             i += 1
         else:
             i += 1
+
+    # === 硬守卫 0：发送时段检查（最高优先级，在一切发送动作之前）===
+    # 只有北京时间周一 16:00~21:00 允许真正发群；--bypass-window 仅供人工补发。
+    # dry-run 只打印不发送，不受此限制。
+    now0 = now_beijing()
+    if not dry_run and not bypass_window and not in_send_window(now0):
+        weekday_cn = "一二三四五六日"[now0.weekday()]
+        print(f"⏭️ 非周报发送窗口，拒绝发送：当前北京时间 "
+              f"{now0.strftime('%Y-%m-%d %H:%M')}（周{weekday_cn}）。"
+              f"周报仅允许周一 16:00~21:00 发送；如确需补发请显式加 --bypass-window。")
+        return
 
     # 周区间：指定 target-week（上周一）→ [target, target+6]；否则最近完整周
     if target_week:
