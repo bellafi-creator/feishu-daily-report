@@ -3,7 +3,7 @@
 GMVMAX 周度投放报告 — 云端版（飞书 Open API + Webhook）
 每周一 16:20~20:00 由 cron-job.org 触发，计算【上周一~上周日】的周度数据。
 数据源与日报一致：
-  主表「GMVMAX后台数据」(WBx2Yz)  → 美区(1店)/墨区(MX) GMV 周度 + 品类
+  主表「GMVMAX后台数据」(WBx2Yz)  → 美区(1店)/墨区(MX)/巴西(BR) GMV 周度 + 品类
   总数据表 (1edd5d)               → VSA 周度（SUM 消耗 + SUM 实时GMV）
 输出格式见 generate_report()，金额取整（跟日报一致），美区品类顺序=按摩霜→泡腾片→大促-US DEALS。
 
@@ -59,6 +59,8 @@ BJ_OFFSET = datetime.timedelta(hours=8)
 US_CAT_ORDER = ["按摩霜", "泡腾片", "大促", "洁牙片", "漱口水", "头皮精华"]
 # 墨区品类顺序与底表 GMVMAX数据(07aclQ) 品类块排列一致；2026-10-26 新增「洁牙片」「头皮精华」
 MX_CAT_ORDER = ["PAP", "泡腾片", "牙膏", "洁牙片", "头皮精华"]
+# 巴西（2026-12-01 新增）：只有牙膏一个产品，识别关键词仍为「牙膏」
+BR_CAT_ORDER = ["牙膏"]
 CAT_DISPLAY = {
     "PAP": "牙贴",
     "泡腾片": "泡腾片",
@@ -75,7 +77,7 @@ CAT_ALIASES = {
     "洁牙片": ["洁牙片"],       # ⚠️ 必须排第一：含「洁牙片」的一律归洁牙片，含「洁牙片+漱口水」组合（2026-11-19 确认）
     "漱口水": ["漱口水"],       # 美区新品（底表 07aclQ 漱口水块品类单元格=AR4「漱口水」）
     "头皮精华": ["头皮精华"],   # 墨区新品（底表 07aclQ 头皮精华块 SUMIFS 关键词=AL4「头皮精华」）
-    "牙膏": ["牙膏"],         # 墨区牙膏（Campaign name 关键词就是「牙膏」）
+    "牙膏": ["牙膏"],         # 墨区/巴西牙膏（Campaign name 关键词都是「牙膏」）
     "PAP": ["PAP"],
     "泡腾片": ["泡腾片"],
     "按摩霜": ["按摩霜"],
@@ -251,7 +253,9 @@ def parse_rows(rows):
         except ValueError:
             gmv = 0.0
 
-        country = "US" if ("1" in shop and "店" in shop) else ("MX" if shop == "MX" else None)
+        country = ("US" if ("1" in shop and "店" in shop)
+                   else "MX" if shop == "MX"
+                   else "BR" if shop == "BR" else None)
         if not country:
             continue
 
@@ -277,18 +281,20 @@ def roas(cost, gmv):
 
 def aggregate_week(campaigns, start, end):
     """按 [start, end] 日期区间聚合主表数据。
-    返回 (us, mx, row_count)：
-      us/mx = {"cost": float, "gmv": float, "cats": {品类: [cost, gmv]}}
+    返回 (us, mx, br, row_count)：
+      us/mx/br = {"cost": float, "gmv": float, "cats": {品类: [cost, gmv]}}
       row_count = 区间内有效行数（用于「底表无数据」检查）"""
     us = {"cost": 0.0, "gmv": 0.0, "cats": {}}
     mx = {"cost": 0.0, "gmv": 0.0, "cats": {}}
+    br = {"cost": 0.0, "gmv": 0.0, "cats": {}}
+    buckets = {"US": us, "MX": mx, "BR": br}
     row_count = 0
     for c in campaigns:
         d = str_to_date(c["date"])
         if not d or not (start <= d <= end):
             continue
         row_count += 1
-        bucket = us if c["country"] == "US" else mx
+        bucket = buckets[c["country"]]
         bucket["cost"] += c["cost"]
         bucket["gmv"] += c["gmv"]
         cat = match_category(c["name"])
@@ -297,7 +303,7 @@ def aggregate_week(campaigns, start, end):
                 bucket["cats"][cat] = [0.0, 0.0]
             bucket["cats"][cat][0] += c["cost"]
             bucket["cats"][cat][1] += c["gmv"]
-    return us, mx, row_count
+    return us, mx, br, row_count
 
 
 def fetch_vsa_week(token, spreadsheet_token, start, end):
@@ -335,7 +341,7 @@ def format_week_range(start, end):
     return f"{start.month}月{start.day}日-{end.month}月{end.day}日"
 
 
-def generate_report(us, mx, vsa, start, end):
+def generate_report(us, mx, br, vsa, start, end):
     out = []
     out.append(f"周度数据（{format_week_range(start, end)}）")
 
@@ -371,6 +377,19 @@ def generate_report(us, mx, vsa, start, end):
                         out.append(f"{idx}. {CAT_DISPLAY[cat]}：消耗${c:.0f}，ROAS {roas(c, g):.2f}")
         if vsa is not None:
             out.append(f"（VSA）总消耗：${vsa_cost:.0f} ，ROAS {roas(vsa_cost, vsa_gmv):.2f}")
+
+    # ---- 巴西（GMVMAX，只有牙膏一个产品）----
+    if br["cost"] > 0 or br["gmv"] > 0:
+        if us["cost"] > 0 or mx_total_cost > 0:
+            out.append("")
+        out.append(f"【巴西】GMVMAX总消耗${br['cost']:.0f} ，ROAS {roas(br['cost'], br['gmv']):.2f}")
+        idx = 0
+        for cat in BR_CAT_ORDER:
+            if cat in br["cats"]:
+                c, g = br["cats"][cat]
+                if c > 0:
+                    idx += 1
+                    out.append(f"{idx}. {CAT_DISPLAY[cat]}：消耗${c:.0f}，ROAS {roas(c, g):.2f}")
 
     return "\n".join(out)
 
@@ -483,8 +502,9 @@ def main():
     rows = fetch_sheet_data(token, spreadsheet_token)
     print(f"  主表拉取 {len(rows)} 行")
     campaigns = parse_rows(rows)
-    us, mx, row_count = aggregate_week(campaigns, start, end)
-    print(f"  区间内主表 {row_count} 行（美区${us['cost']:.0f} / 墨区GMV${mx['cost']:.0f}）")
+    us, mx, br, row_count = aggregate_week(campaigns, start, end)
+    print(f"  区间内主表 {row_count} 行（美区${us['cost']:.0f} / "
+          f"墨区GMV${mx['cost']:.0f} / 巴西${br['cost']:.0f}）")
 
     # === 检查 2：底表区间内是否有数据 ===
     if not no_check and not force and row_count == 0:
@@ -497,7 +517,7 @@ def main():
     else:
         print("  VSA周度: 区间内无数据")
 
-    report_text = generate_report(us, mx, vsa, start, end)
+    report_text = generate_report(us, mx, br, vsa, start, end)
     print("---")
     print(report_text)
     print("---")
