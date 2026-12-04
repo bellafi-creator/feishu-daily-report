@@ -473,7 +473,7 @@ def build_daily_card(agg, target_date, vsa=None):
     elements.append(_card_table([
         {"name": "region", "display_name": "区域", "data_type": "text", "width": "80px"},
         _num_col("cost", "消耗", "90px"),
-        _num_col("roas", "ROAS", "80px"),
+        _num_col("roas", "ROAS", "80px", precision=2),
     ], rows, page_size=6))
 
     # 当日总览
@@ -505,7 +505,7 @@ def build_daily_card(agg, target_date, vsa=None):
             elements.append(_card_table([
                 {"name": "product", "display_name": "产品", "data_type": "text", "width": "120px"},
                 _num_col("cost", "消耗", "90px"),
-                _num_col("roas", "ROAS", "80px"),
+                _num_col("roas", "ROAS", "80px", precision=2),
             ], detail, page_size=10))
 
     # Ⅱ. VSA（可选）
