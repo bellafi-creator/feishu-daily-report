@@ -394,6 +394,100 @@ def generate_report(us, mx, br, vsa, start, end):
     return "\n".join(out)
 
 
+def _md(content):
+    return {"tag": "markdown", "content": content}
+
+
+def _card_table(cols, rows, page_size=20):
+    return {
+        "tag": "table",
+        "page_size": page_size,
+        "row_height": "auto",
+        "header_style": {"text_align": "left", "background_style": "grey",
+                         "text_color": "default", "bold": True},
+        "columns": cols,
+        "rows": rows,
+    }
+
+
+def _num_col(name, display_name, width, precision=0):
+    return {"name": name, "display_name": display_name, "data_type": "number",
+            "format": {"precision": precision, "separator": precision == 0},
+            "width": width, "horizontal_align": "right"}
+
+
+def build_weekly_card(us, mx, br, vsa, start, end):
+    """周报卡片：周度总览 + 三国「合计小标题 + 紧凑明细表」。"""
+    elements = [_md(f"**周度数据（{format_week_range(start, end)}）**")]
+
+    vsa_cost = vsa[0] if vsa else 0.0
+    vsa_gmv = vsa[1] if vsa else 0.0
+    mx_total_cost = mx["cost"] + vsa_cost
+    mx_total_gmv = mx["gmv"] + vsa_gmv
+    total_cost = us["cost"] + mx_total_cost + br["cost"]
+    total_gmv = us["gmv"] + mx_total_gmv + br["gmv"]
+    if total_cost > 0:
+        elements.append(_md(f"总消耗 **${total_cost:,.0f}** ，ROAS **{roas(total_cost, total_gmv):.2f}**"))
+
+    def add_region(label, color, total_c, total_g, items):
+        if total_c <= 0:
+            return
+        elements.append(_md(
+            f"<font color='{color}'>**【{label}】合计 ${total_c:,.0f} · ROAS {roas(total_c, total_g):.2f}**</font>"))
+        if items:
+            elements.append(_card_table([
+                {"name": "product", "display_name": "产品", "data_type": "text", "width": "120px"},
+                _num_col("cost", "消耗", "90px"),
+                _num_col("roas", "ROAS", "80px"),
+            ], items, page_size=10))
+
+    items = []
+    idx = 0
+    for cat in US_CAT_ORDER:
+        if cat in us["cats"]:
+            c, g = us["cats"][cat]
+            if c > 0:
+                idx += 1
+                items.append({"product": f"{idx}. {CAT_DISPLAY[cat]}",
+                              "cost": round(c, 2), "roas": round(roas(c, g), 2)})
+    add_region("美区", "blue", us["cost"], us["gmv"], items)
+
+    items = []
+    if mx["cost"] > 0:
+        items.append({"product": "GMVMAX",
+                      "cost": round(mx["cost"], 2), "roas": round(roas(mx["cost"], mx["gmv"]), 2)})
+        idx = 0
+        for cat in MX_CAT_ORDER:
+            if cat in mx["cats"]:
+                c, g = mx["cats"][cat]
+                if c > 0:
+                    idx += 1
+                    items.append({"product": f"{idx}. {CAT_DISPLAY[cat]}",
+                                  "cost": round(c, 2), "roas": round(roas(c, g), 2)})
+    if vsa is not None:
+        items.append({"product": "VSA（泡腾片）",
+                      "cost": round(vsa_cost, 2), "roas": round(roas(vsa_cost, vsa_gmv), 2)})
+    add_region("墨区", "green", mx_total_cost, mx_total_gmv, items)
+
+    items = []
+    idx = 0
+    for cat in BR_CAT_ORDER:
+        if cat in br["cats"]:
+            c, g = br["cats"][cat]
+            if c > 0:
+                idx += 1
+                items.append({"product": f"{idx}. {CAT_DISPLAY[cat]}",
+                              "cost": round(c, 2), "roas": round(roas(c, g), 2)})
+    add_region("巴西", "orange", br["cost"], br["gmv"], items)
+
+    return {
+        "schema": "2.0",
+        "header": {"template": "blue",
+                   "title": {"tag": "plain_text", "content": "📈 GMVMAX 周报"}},
+        "body": {"elements": elements},
+    }
+
+
 def send_report(report_text):
     """发送周报：
     - 设置了 FEISHU_TO_OPEN_ID → 用应用 bot API 发个人消息（验证期用）
@@ -413,6 +507,17 @@ def send_report(report_text):
         return True
 
     payload = json.dumps({"msg_type": "text", "content": {"text": report_text}}).encode("utf-8")
+    req = urllib.request.Request(WEBHOOK_URL, data=payload,
+                                  headers={"Content-Type": "application/json"}, method="POST")
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        result = json.loads(resp.read().decode("utf-8"))
+        return result.get("code") == 0 or result.get("StatusCode") == 0
+
+
+def send_card(card):
+    """自定义机器人发卡片 2.0：card 字段直接传对象。"""
+    payload = json.dumps({"msg_type": "interactive", "card": card},
+                         ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(WEBHOOK_URL, data=payload,
                                   headers={"Content-Type": "application/json"}, method="POST")
     with urllib.request.urlopen(req, timeout=15) as resp:
@@ -531,7 +636,15 @@ def main():
         print("错误: 请设置 WEBHOOK_URL 或 FEISHU_TO_OPEN_ID 环境变量")
         sys.exit(1)
     print("[4/4] 发送飞书消息...")
-    if send_report(report_text):
+    weekly_card = build_weekly_card(us, mx, br, vsa, start, end)
+    try:
+        sent = send_card(weekly_card)
+    except Exception as e:
+        print(f"  ⚠️ 卡片发送失败，降级为纯文本: {str(e)[:200]}")
+        sent = False
+    if not sent:
+        sent = send_report(report_text)
+    if sent:
         print("  ✅ 周报已发送")
         state = read_state()
         state["last_sent_week_start"] = week_key
