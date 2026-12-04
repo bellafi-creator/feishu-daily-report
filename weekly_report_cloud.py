@@ -438,7 +438,7 @@ def build_weekly_card(us, mx, br, vsa, start, end):
             elements.append(_card_table([
                 {"name": "product", "display_name": "产品", "data_type": "text", "width": "120px"},
                 _num_col("cost", "消耗", "90px"),
-                _num_col("roas", "ROAS", "80px"),
+                _num_col("roas", "ROAS", "80px", precision=2),
             ], items, page_size=10))
 
     items = []
