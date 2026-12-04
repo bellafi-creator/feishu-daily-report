@@ -437,12 +437,13 @@ def _md(content):
     return {"tag": "markdown", "content": content}
 
 
-def _card_table(cols, rows, page_size=20):
-    """卡片 2.0 table 组件。"""
+def _card_table(cols, rows, page_size=10):
+    """卡片 2.0 table 组件（紧凑：固定行高 32px、零外边距）。"""
     return {
         "tag": "table",
-        "page_size": page_size,
-        "row_height": "auto",
+        "page_size": min(max(page_size, 1), 10),
+        "row_height": "32px",
+        "margin": "0px 0px 0px 0px",
         "header_style": {"text_align": "left", "background_style": "grey",
                          "text_color": "default", "bold": True},
         "columns": cols,
@@ -457,56 +458,58 @@ def _num_col(name, display_name, width, precision=0):
 
 
 def build_daily_card(agg, target_date, vsa=None):
-    """日报卡片：月度汇总表 + 三国「合计小标题 + 紧凑明细表」。"""
+    """紧凑日报卡片：月度一行文字 + 当日三国合并单表（合计行彩色加粗）。"""
     parts = target_date.split("/")
     month_disp = f"{int(parts[1])}月"
     day_disp = f"{int(parts[1])}月{int(parts[2])}日"
     elements = []
 
-    # Ⅰ. 月度汇总表（3 列紧凑）
-    elements.append(_md(f"**Ⅰ. {month_disp}GMVMAX总数据**"))
+    # Ⅰ. 月度汇总：与周报总览同款写法，国家名着色，格式统一（不额外占高度）
     mc, mg = agg["monthly_total_cost"], agg["monthly_total_gmv"]
-    rows = [{"region": "总计", "cost": round(mc, 2), "roas": round(roas(mc, mg), 2)}]
-    for key, label in [("US", "美区"), ("MX", "墨区"), ("BR", "巴西")]:
+    elements.append(_md(f"**Ⅰ. {month_disp}GMVMAX总数据**　总消耗 **${mc:,.0f}** · ROAS **{roas(mc, mg):.2f}**"))
+    m_parts = []
+    for key, label, color in [("US", "美区", "blue"), ("MX", "墨区", "green"),
+                              ("BR", "巴西", "orange")]:
         c, g = agg["monthly"][key]
-        rows.append({"region": label, "cost": round(c, 2), "roas": round(roas(c, g), 2)})
-    elements.append(_card_table([
-        {"name": "region", "display_name": "区域", "data_type": "text", "width": "80px"},
-        _num_col("cost", "消耗", "90px"),
-        _num_col("roas", "ROAS", "80px", precision=2),
-    ], rows, page_size=6))
+        m_parts.append(f"<font color='{color}'>**{label}**</font> ${c:,.0f} · {roas(c, g):.2f}")
+    elements.append(_md("　　".join(m_parts)))
 
     # 当日总览
     dc, dg = agg["daily_total_cost"], agg["daily_total_gmv"]
-    elements.append(_md(f"**当日数据（{day_disp}）** · 总消耗 **${dc:,.0f}** ，ROAS **{roas(dc, dg):.2f}**"))
+    elements.append(_md(f"**当日数据（{day_disp}）**　总消耗 **${dc:,.0f}** · ROAS **{roas(dc, dg):.2f}**"))
 
-    # 各国：彩色合计小标题 + 品类明细表（3 列，无区域列）
-    regions = [
-        ("US", "美区", "blue", "#185FA5", US_CAT_ORDER),
-        ("MX", "墨区", "green", "#3B6D11", MX_CAT_ORDER),
-        ("BR", "巴西", "orange", "#854F0B", BR_CAT_ORDER),
-    ]
-    for key, label, card_color, hex_color, cat_order in regions:
+    # 当日明细：三国合并一张表，合计行用彩色加粗文本
+    rows = []
+    for key, label, color, cat_order in [
+        ("US", "美区", "blue", US_CAT_ORDER),
+        ("MX", "墨区", "green", MX_CAT_ORDER),
+        ("BR", "巴西", "orange", BR_CAT_ORDER),
+    ]:
         cats = agg["daily"][key]
         c = sum(v[0] for v in cats.values())
         g = sum(v[1] for v in cats.values())
-        elements.append(_md(
-            f"<font color='{card_color}'>**【{label}】合计 ${c:,.0f} · ROAS {roas(c, g):.2f}**</font>"))
         detail = []
-        idx = 0
         for cat in cat_order:
-            if cat in cats:
-                cc, gg = cats[cat]
-                if cc > 0:
-                    idx += 1
-                    detail.append({"product": f"{idx}. {CAT_DISPLAY[cat]}",
-                                   "cost": round(cc, 2), "roas": round(roas(cc, gg), 2)})
-        if detail:
-            elements.append(_card_table([
-                {"name": "product", "display_name": "产品", "data_type": "text", "width": "120px"},
-                _num_col("cost", "消耗", "90px"),
-                _num_col("roas", "ROAS", "80px", precision=2),
-            ], detail, page_size=10))
+            if cat in cats and cats[cat][0] > 0:
+                detail.append((cat, cats[cat][0], cats[cat][1]))
+        if not detail:
+            continue
+        if len(detail) == 1:
+            # 单品类：合计即品类，合并为一行
+            cat, cc, gg = detail[0]
+            rows.append({"item": f"<font color='{color}'>**【{label}】{CAT_DISPLAY[cat]}**</font>",
+                         "cost": round(cc, 2), "roas": round(roas(cc, gg), 2)})
+        else:
+            rows.append({"item": f"<font color='{color}'>**【{label}】合计**</font>",
+                         "cost": round(c, 2), "roas": round(roas(c, g), 2)})
+            for idx, (cat, cc, gg) in enumerate(detail, 1):
+                rows.append({"item": f"　{idx}. {CAT_DISPLAY[cat]}",
+                             "cost": round(cc, 2), "roas": round(roas(cc, gg), 2)})
+    elements.append(_card_table([
+        {"name": "item", "display_name": "项目", "data_type": "lark_md", "width": "150px"},
+        _num_col("cost", "消耗", "80px"),
+        _num_col("roas", "ROAS", "80px", precision=2),
+    ], rows, page_size=len(rows)))
 
     # Ⅱ. VSA（可选）
     if vsa:
@@ -523,15 +526,6 @@ def build_daily_card(agg, target_date, vsa=None):
                    "title": {"tag": "plain_text", "content": "📊 GMVMAX 日报"}},
         "body": {"elements": elements},
     }
-
-
-def send_webhook(report_text):
-    payload = json.dumps({"msg_type": "text", "content": {"text": report_text}}).encode("utf-8")
-    req = urllib.request.Request(WEBHOOK_URL, data=payload,
-                                  headers={"Content-Type": "application/json"}, method="POST")
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        result = json.loads(resp.read().decode("utf-8"))
-        return result.get("code") == 0 or result.get("StatusCode") == 0
 
 
 def send_card(card):
