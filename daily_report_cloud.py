@@ -432,8 +432,112 @@ def generate_report(agg, target_date, vsa=None):
 
     return "\n".join(out)
 
+def _md(content):
+    """卡片 2.0 markdown 组件。"""
+    return {"tag": "markdown", "content": content}
+
+
+def _card_table(cols, rows, page_size=20):
+    """卡片 2.0 table 组件。"""
+    return {
+        "tag": "table",
+        "page_size": page_size,
+        "row_height": "auto",
+        "header_style": {"text_align": "left", "background_style": "grey",
+                         "text_color": "default", "bold": True},
+        "columns": cols,
+        "rows": rows,
+    }
+
+
+def _num_col(name, display_name, width, precision=0):
+    return {"name": name, "display_name": display_name, "data_type": "number",
+            "format": {"precision": precision, "separator": precision == 0},
+            "width": width, "horizontal_align": "right"}
+
+
+def build_daily_card(agg, target_date, vsa=None):
+    """日报卡片：月度汇总表 + 三国「合计小标题 + 紧凑明细表」。"""
+    parts = target_date.split("/")
+    month_disp = f"{int(parts[1])}月"
+    day_disp = f"{int(parts[1])}月{int(parts[2])}日"
+    elements = []
+
+    # Ⅰ. 月度汇总表（3 列紧凑）
+    elements.append(_md(f"**Ⅰ. {month_disp}GMVMAX总数据**"))
+    mc, mg = agg["monthly_total_cost"], agg["monthly_total_gmv"]
+    rows = [{"region": "总计", "cost": round(mc, 2), "roas": round(roas(mc, mg), 2)}]
+    for key, label in [("US", "美区"), ("MX", "墨区"), ("BR", "巴西")]:
+        c, g = agg["monthly"][key]
+        rows.append({"region": label, "cost": round(c, 2), "roas": round(roas(c, g), 2)})
+    elements.append(_card_table([
+        {"name": "region", "display_name": "区域", "data_type": "text", "width": "80px"},
+        _num_col("cost", "消耗", "90px"),
+        _num_col("roas", "ROAS", "80px"),
+    ], rows, page_size=6))
+
+    # 当日总览
+    dc, dg = agg["daily_total_cost"], agg["daily_total_gmv"]
+    elements.append(_md(f"**当日数据（{day_disp}）** · 总消耗 **${dc:,.0f}** ，ROAS **{roas(dc, dg):.2f}**"))
+
+    # 各国：彩色合计小标题 + 品类明细表（3 列，无区域列）
+    regions = [
+        ("US", "美区", "blue", "#185FA5", US_CAT_ORDER),
+        ("MX", "墨区", "green", "#3B6D11", MX_CAT_ORDER),
+        ("BR", "巴西", "orange", "#854F0B", BR_CAT_ORDER),
+    ]
+    for key, label, card_color, hex_color, cat_order in regions:
+        cats = agg["daily"][key]
+        c = sum(v[0] for v in cats.values())
+        g = sum(v[1] for v in cats.values())
+        elements.append(_md(
+            f"<font color='{card_color}'>**【{label}】合计 ${c:,.0f} · ROAS {roas(c, g):.2f}**</font>"))
+        detail = []
+        idx = 0
+        for cat in cat_order:
+            if cat in cats:
+                cc, gg = cats[cat]
+                if cc > 0:
+                    idx += 1
+                    detail.append({"product": f"{idx}. {CAT_DISPLAY[cat]}",
+                                   "cost": round(cc, 2), "roas": round(roas(cc, gg), 2)})
+        if detail:
+            elements.append(_card_table([
+                {"name": "product", "display_name": "产品", "data_type": "text", "width": "120px"},
+                _num_col("cost", "消耗", "90px"),
+                _num_col("roas", "ROAS", "80px"),
+            ], detail, page_size=10))
+
+    # Ⅱ. VSA（可选）
+    if vsa:
+        elements.append(_md(f"Ⅱ. {month_disp}VSA总消耗 **${vsa['month_cost']:,.0f}** ，"
+                            f"ROAS **{vsa['month_roas']:.2f}**"))
+        if vsa["day"] is not None and vsa["day"][0] > 0:
+            vd_cost, vd_roas = vsa["day"]
+            elements.append(_md(f"当日VSA（{day_disp}）· MX-泡腾片 消耗 **${vd_cost:,.0f}** ，"
+                                f"ROAS **{vd_roas:.2f}**"))
+
+    return {
+        "schema": "2.0",
+        "header": {"template": "blue",
+                   "title": {"tag": "plain_text", "content": "📊 GMVMAX 日报"}},
+        "body": {"elements": elements},
+    }
+
+
 def send_webhook(report_text):
     payload = json.dumps({"msg_type": "text", "content": {"text": report_text}}).encode("utf-8")
+    req = urllib.request.Request(WEBHOOK_URL, data=payload,
+                                  headers={"Content-Type": "application/json"}, method="POST")
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        result = json.loads(resp.read().decode("utf-8"))
+        return result.get("code") == 0 or result.get("StatusCode") == 0
+
+
+def send_card(card):
+    """自定义机器人发卡片 2.0：card 字段直接传对象。失败返回 False 走文本兜底。"""
+    payload = json.dumps({"msg_type": "interactive", "card": card},
+                         ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(WEBHOOK_URL, data=payload,
                                   headers={"Content-Type": "application/json"}, method="POST")
     with urllib.request.urlopen(req, timeout=15) as resp:
@@ -529,9 +633,17 @@ def main():
     print(report_text)
     print("---")
 
-    # 4. 发送
+    # 4. 发送（卡片优先，失败降级为纯文本）
     print("[4/4] 发送到飞书群...")
-    if send_webhook(report_text):
+    daily_card = build_daily_card(agg, target_date, vsa)
+    try:
+        sent = send_card(daily_card)
+    except Exception as e:
+        print(f"  ⚠️ 卡片发送失败，降级为纯文本: {str(e)[:200]}")
+        sent = False
+    if not sent:
+        sent = send_webhook(report_text)
+    if sent:
         print("  ✅ 日报已发送")
         # 标记今天已发送，防止后续轮询重复发
         state = read_state()
