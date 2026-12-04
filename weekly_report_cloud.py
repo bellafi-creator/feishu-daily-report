@@ -398,11 +398,13 @@ def _md(content):
     return {"tag": "markdown", "content": content}
 
 
-def _card_table(cols, rows, page_size=20):
+def _card_table(cols, rows, page_size=10):
+    """卡片 2.0 table 组件（紧凑：固定行高 32px、零外边距）。"""
     return {
         "tag": "table",
-        "page_size": page_size,
-        "row_height": "auto",
+        "page_size": min(max(page_size, 1), 10),
+        "row_height": "32px",
+        "margin": "0px 0px 0px 0px",
         "header_style": {"text_align": "left", "background_style": "grey",
                          "text_color": "default", "bold": True},
         "columns": cols,
@@ -417,68 +419,57 @@ def _num_col(name, display_name, width, precision=0):
 
 
 def build_weekly_card(us, mx, br, vsa, start, end):
-    """周报卡片：周度总览 + 三国「合计小标题 + 紧凑明细表」。"""
-    elements = [_md(f"**周度数据（{format_week_range(start, end)}）**")]
-
+    """紧凑周报卡片：周度总览一行 + 三国合并单表（合计行彩色加粗）。"""
+    elements = []
     vsa_cost = vsa[0] if vsa else 0.0
     vsa_gmv = vsa[1] if vsa else 0.0
     mx_total_cost = mx["cost"] + vsa_cost
     mx_total_gmv = mx["gmv"] + vsa_gmv
     total_cost = us["cost"] + mx_total_cost + br["cost"]
     total_gmv = us["gmv"] + mx_total_gmv + br["gmv"]
-    if total_cost > 0:
-        elements.append(_md(f"总消耗 **${total_cost:,.0f}** ，ROAS **{roas(total_cost, total_gmv):.2f}**"))
+    elements.append(_md(f"**周度数据（{format_week_range(start, end)}）**　总消耗 **${total_cost:,.0f}** · ROAS **{roas(total_cost, total_gmv):.2f}**"))
 
-    def add_region(label, color, total_c, total_g, items):
-        if total_c <= 0:
-            return
-        elements.append(_md(
-            f"<font color='{color}'>**【{label}】合计 ${total_c:,.0f} · ROAS {roas(total_c, total_g):.2f}**</font>"))
-        if items:
-            elements.append(_card_table([
-                {"name": "product", "display_name": "产品", "data_type": "text", "width": "120px"},
-                _num_col("cost", "消耗", "90px"),
-                _num_col("roas", "ROAS", "80px", precision=2),
-            ], items, page_size=10))
-
-    items = []
-    idx = 0
-    for cat in US_CAT_ORDER:
-        if cat in us["cats"]:
-            c, g = us["cats"][cat]
-            if c > 0:
-                idx += 1
-                items.append({"product": f"{idx}. {CAT_DISPLAY[cat]}",
-                              "cost": round(c, 2), "roas": round(roas(c, g), 2)})
-    add_region("美区", "blue", us["cost"], us["gmv"], items)
-
-    items = []
-    if mx["cost"] > 0:
-        items.append({"product": "GMVMAX",
-                      "cost": round(mx["cost"], 2), "roas": round(roas(mx["cost"], mx["gmv"]), 2)})
-        idx = 0
-        for cat in MX_CAT_ORDER:
-            if cat in mx["cats"]:
-                c, g = mx["cats"][cat]
-                if c > 0:
-                    idx += 1
-                    items.append({"product": f"{idx}. {CAT_DISPLAY[cat]}",
-                                  "cost": round(c, 2), "roas": round(roas(c, g), 2)})
-    if vsa is not None:
-        items.append({"product": "VSA（泡腾片）",
-                      "cost": round(vsa_cost, 2), "roas": round(roas(vsa_cost, vsa_gmv), 2)})
-    add_region("墨区", "green", mx_total_cost, mx_total_gmv, items)
-
-    items = []
-    idx = 0
-    for cat in BR_CAT_ORDER:
-        if cat in br["cats"]:
-            c, g = br["cats"][cat]
-            if c > 0:
-                idx += 1
-                items.append({"product": f"{idx}. {CAT_DISPLAY[cat]}",
-                              "cost": round(c, 2), "roas": round(roas(c, g), 2)})
-    add_region("巴西", "orange", br["cost"], br["gmv"], items)
+    rows = []
+    for key, label, color, bucket, cat_order in [
+        ("US", "美区", "blue", us, US_CAT_ORDER),
+        ("MX", "墨区", "green", mx, MX_CAT_ORDER),
+        ("BR", "巴西", "orange", br, BR_CAT_ORDER),
+    ]:
+        detail = []
+        for cat in cat_order:
+            if cat in bucket["cats"] and bucket["cats"][cat][0] > 0:
+                c, g = bucket["cats"][cat]
+                detail.append((cat, c, g))
+        if key == "MX":
+            # 合计行即 GMVMAX，不重复列出；VSA 单独追加
+            if vsa is not None and vsa_cost > 0:
+                detail.append(("__VSA__", vsa_cost, vsa_gmv))
+        if not detail:
+            continue
+        total_c = bucket["cost"] + (vsa_cost if key == "MX" else 0)
+        total_g = bucket["gmv"] + (vsa_gmv if key == "MX" else 0)
+        if len(detail) == 1:
+            cat, cc, gg = detail[0]
+            nm = CAT_DISPLAY.get(cat, "GMVMAX") if cat else "GMVMAX"
+            rows.append({"item": f"<font color='{color}'>**【{label}】{nm}**</font>",
+                         "cost": round(cc, 2), "roas": round(roas(cc, gg), 2)})
+        else:
+            rows.append({"item": f"<font color='{color}'>**【{label}】合计**</font>",
+                         "cost": round(total_c, 2), "roas": round(roas(total_c, total_g), 2)})
+            cat_idx = 0
+            for cat, cc, gg in detail:
+                if cat == "__VSA__":
+                    nm = "VSA（泡腾片）"
+                else:
+                    cat_idx += 1
+                    nm = f"{cat_idx}. {CAT_DISPLAY.get(cat, 'GMVMAX')}"
+                rows.append({"item": f"　{nm}", "cost": round(cc, 2),
+                             "roas": round(roas(cc, gg), 2)})
+    elements.append(_card_table([
+        {"name": "item", "display_name": "项目", "data_type": "lark_md", "width": "150px"},
+        _num_col("cost", "消耗", "80px"),
+        _num_col("roas", "ROAS", "80px", precision=2),
+    ], rows, page_size=len(rows)))
 
     return {
         "schema": "2.0",
