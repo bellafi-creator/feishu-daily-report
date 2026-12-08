@@ -494,17 +494,13 @@ def build_daily_card(agg, target_date, vsa=None):
                 detail.append((cat, cats[cat][0], cats[cat][1]))
         if not detail:
             continue
-        if len(detail) == 1:
-            # 单品类：合计即品类，合并为一行
-            cat, cc, gg = detail[0]
-            rows.append({"item": f"<font color='{color}'>**【{label}】{CAT_DISPLAY[cat]}**</font>",
+        # 三国结构统一：先合计行，再逐条编号明细。
+        # 单品类（巴西-牙膏）也保留两行，避免被合并成「【巴西】牙膏」。
+        rows.append({"item": f"<font color='{color}'>**【{label}】合计**</font>",
+                     "cost": round(c, 2), "roas": round(roas(c, g), 2)})
+        for idx, (cat, cc, gg) in enumerate(detail, 1):
+            rows.append({"item": f"　{idx}. {CAT_DISPLAY[cat]}",
                          "cost": round(cc, 2), "roas": round(roas(cc, gg), 2)})
-        else:
-            rows.append({"item": f"<font color='{color}'>**【{label}】合计**</font>",
-                         "cost": round(c, 2), "roas": round(roas(c, g), 2)})
-            for idx, (cat, cc, gg) in enumerate(detail, 1):
-                rows.append({"item": f"　{idx}. {CAT_DISPLAY[cat]}",
-                             "cost": round(cc, 2), "roas": round(roas(cc, gg), 2)})
     elements.append(_card_table([
         {"name": "item", "display_name": "项目", "data_type": "lark_md", "width": "150px"},
         _num_col("cost", "消耗", "80px"),
