@@ -448,23 +448,19 @@ def build_weekly_card(us, mx, br, vsa, start, end):
             continue
         total_c = bucket["cost"] + (vsa_cost if key == "MX" else 0)
         total_g = bucket["gmv"] + (vsa_gmv if key == "MX" else 0)
-        if len(detail) == 1:
-            cat, cc, gg = detail[0]
-            nm = CAT_DISPLAY.get(cat, "GMVMAX") if cat else "GMVMAX"
-            rows.append({"item": f"<font color='{color}'>**【{label}】{nm}**</font>",
-                         "cost": round(cc, 2), "roas": round(roas(cc, gg), 2)})
-        else:
-            rows.append({"item": f"<font color='{color}'>**【{label}】合计**</font>",
-                         "cost": round(total_c, 2), "roas": round(roas(total_c, total_g), 2)})
-            cat_idx = 0
-            for cat, cc, gg in detail:
-                if cat == "__VSA__":
-                    nm = "VSA（泡腾片）"
-                else:
-                    cat_idx += 1
-                    nm = f"{cat_idx}. {CAT_DISPLAY.get(cat, 'GMVMAX')}"
-                rows.append({"item": f"　{nm}", "cost": round(cc, 2),
-                             "roas": round(roas(cc, gg), 2)})
+        # 三国结构统一：先合计行，再逐条编号明细。
+        # 单品类（巴西-牙膏）也保留两行，避免被合并成「【巴西】牙膏」。
+        rows.append({"item": f"<font color='{color}'>**【{label}】合计**</font>",
+                     "cost": round(total_c, 2), "roas": round(roas(total_c, total_g), 2)})
+        cat_idx = 0
+        for cat, cc, gg in detail:
+            if cat == "__VSA__":
+                nm = "VSA（泡腾片）"
+            else:
+                cat_idx += 1
+                nm = f"{cat_idx}. {CAT_DISPLAY.get(cat, 'GMVMAX')}"
+            rows.append({"item": f"　{nm}", "cost": round(cc, 2),
+                         "roas": round(roas(cc, gg), 2)})
     elements.append(_card_table([
         {"name": "item", "display_name": "项目", "data_type": "lark_md", "width": "150px"},
         _num_col("cost", "消耗", "80px"),
